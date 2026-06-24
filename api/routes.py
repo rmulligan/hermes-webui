@@ -26,6 +26,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict, OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import closing
 from urllib.parse import parse_qs, urlsplit
@@ -251,6 +252,48 @@ _CLIENT_EVENT_ALLOWED_FIELDS = {
     "url_path": 256,
     "reason": 160,
 }
+
+
+def _record_lilly_direct_interaction(
+    *,
+    source: str = "web_ui",
+    identity: str = "ryan",
+    ttl_seconds: float | None = None,
+    confidence: float = 0.9,
+) -> None:
+    """Best-effort Lilly awareness marker for human Web UI chat starts.
+
+    Keep this metadata-only. The marker is read by homegrown_lilly's
+    companion_context path and intentionally does not include prompt text,
+    session IDs, or debug/session phrasing.
+    """
+    ttl = ttl_seconds
+    if ttl is None:
+        try:
+            ttl = float(os.environ.get("LILLY_DIRECT_INTERACTION_TTL_SECONDS", "300"))
+        except (TypeError, ValueError):
+            ttl = 300.0
+    path = Path(
+        os.environ.get(
+            "LILLY_DIRECT_INTERACTION_STATE_PATH",
+            str(Path.home() / ".local" / "share" / "lilly" / "direct_interaction.json"),
+        )
+    )
+    marker = {
+        "active": True,
+        "source": str(source or "web_ui"),
+        "identity": str(identity or "ryan"),
+        "last_interaction_at": datetime.now(timezone.utc).isoformat(),
+        "ttl_seconds": ttl,
+        "confidence": confidence,
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(marker, ensure_ascii=True), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        logger.debug("Failed to record Lilly direct interaction marker", exc_info=True)
 
 
 def _normalize_cron_job_ids(job_ids) -> list[str]:
@@ -17040,6 +17083,7 @@ def _handle_chat_start(handler, body, diag=None):
         # with start_session_turn so both entry points behave identically
         # under runtime_adapter_enabled() / runtime_adapter_runner_enabled()
         # — Q-2979-A2 / Copilot discussion_r3305864087/r3305864173).
+        _record_lilly_direct_interaction(source="web_ui", identity="ryan")
         response = _start_run(
             s,
             msg=msg,
